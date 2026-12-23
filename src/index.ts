@@ -16,6 +16,15 @@ app.use(
 );
 app.use(express.json({ limit: "25mb" }));
 
+// Clean root status endpoint — exposes only non-secret service metadata.
+app.get("/", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "studycircle-backend",
+    health: "/health",
+  });
+});
+
 // Public health probe — exposes only non-secret readiness flags.
 app.get("/health", (_req, res) => {
   res.json({
