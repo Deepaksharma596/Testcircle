@@ -3,6 +3,7 @@ import express from "express";
 import { loadConfig } from "./config.js";
 import { requireFirebaseAuth } from "./middleware/auth.js";
 import { createAiRouter } from "./routes/ai.js";
+import { createNotificationsRouter, isFcmReady } from "./routes/notifications.js";
 import { createVaultRouter } from "./routes/vault.js";
 
 const config = loadConfig();
@@ -23,6 +24,7 @@ app.get("/health", (_req, res) => {
     firebaseProjectId: config.firebaseProjectId,
     cloudinaryConfigured: Boolean(config.cloudinary),
     geminiConfigured: Boolean(config.geminiApiKey),
+    fcmConfigured: isFcmReady(config),
     geminiModel: config.geminiModel,
   });
 });
@@ -31,10 +33,17 @@ app.get("/health", (_req, res) => {
 const authGuard = requireFirebaseAuth(config.firebaseProjectId);
 app.use("/v1/vault", authGuard, createVaultRouter(config));
 app.use("/v1/ai", authGuard, createAiRouter(config));
+app.use("/v1/notifications", authGuard, createNotificationsRouter(config));
 
-app.listen(config.port, "0.0.0.0", () => {
-  console.log(
-    `[studycircle-backend] listening on 0.0.0.0:${config.port} ` +
-      `(cloudinary=${Boolean(config.cloudinary)}, gemini=${Boolean(config.geminiApiKey)}, project=${config.firebaseProjectId})`
-  );
-});
+// Export app for Vercel serverless deployment (`api/index.ts`).
+export default app;
+
+// Only bind a TCP port when running outside Vercel serverless runtime (e.g. Render/Docker/local).
+if (!process.env.VERCEL) {
+  app.listen(config.port, "0.0.0.0", () => {
+    console.log(
+      `[studycircle-backend] listening on 0.0.0.0:${config.port} ` +
+        `(cloudinary=${Boolean(config.cloudinary)}, gemini=${Boolean(config.geminiApiKey)}, fcm=${isFcmReady(config)}, project=${config.firebaseProjectId})`
+    );
+  });
+}
