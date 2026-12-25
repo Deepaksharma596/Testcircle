@@ -31,7 +31,7 @@ export function isFcmReady(config: AppConfig): boolean {
   return Boolean(config.firebaseServiceAccount);
 }
 
-type PushEventType = "message" | "task" | "quiz" | "doubt";
+type PushEventType = "message" | "task" | "quiz" | "doubt" | "vault";
 
 interface SendNotificationBody {
   groupId?: string;
@@ -50,6 +50,7 @@ function channelForType(type: PushEventType): string {
     case "quiz":
     case "doubt":
       return "study_ai";
+    case "vault":
     default:
       return "study_updates";
   }
@@ -78,7 +79,7 @@ export function createNotificationsRouter(config: AppConfig): Router {
     const body = String(payload.body ?? "").trim().slice(0, 400);
     const groupName = String(payload.groupName ?? "StudyCircle").trim().slice(0, 80);
     const type: PushEventType =
-      payload.type === "task" || payload.type === "quiz" || payload.type === "doubt"
+      payload.type === "task" || payload.type === "quiz" || payload.type === "doubt" || payload.type === "vault"
         ? payload.type
         : "message";
     const excludeSender = payload.excludeSender !== false;

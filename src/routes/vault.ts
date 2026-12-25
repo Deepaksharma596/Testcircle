@@ -133,6 +133,63 @@ export function createVaultRouter(config: AppConfig): Router {
   });
 
   /**
+   * Generates a signed Cloudinary delivery URL for PDFs/raw files when direct
+   * unsigned delivery returns HTTP 401/403 due to Cloudinary PDF security settings.
+   */
+  router.post("/sign-download", (req: AuthenticatedRequest, res) => {
+    const cld = config.cloudinary;
+    if (!cld) {
+      res.status(503).json({ error: "Cloudinary is not configured." });
+      return;
+    }
+
+    const { publicId, resourceType } = req.body as {
+      publicId?: string;
+      resourceType?: "image" | "raw";
+    };
+    if (!publicId || publicId.includes("..")) {
+      res.status(400).json({ error: "A valid publicId is required." });
+      return;
+    }
+
+    const rType: "image" | "raw" = resourceType === "raw" ? "raw" : "image";
+    const format = rType === "raw" ? "" : (publicId.toLowerCase().endsWith(".pdf") ? "pdf" : "pdf");
+    const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+    const cleanId = rType === "image" ? publicId.replace(/\.pdf$/i, "") : publicId;
+
+    const signedUrl = cloudinary.url(cleanId, {
+      resource_type: rType,
+      type: "upload",
+      secure: true,
+      sign_url: true,
+      ...(rType === "image" ? { format: "pdf" } : {}),
+    });
+
+    const privateDownloadUrl = cloudinary.utils.private_download_url(
+      cleanId,
+      rType === "raw" ? "" : format,
+      {
+        resource_type: rType,
+        type: "upload",
+        expires_at: expiresAt,
+      }
+    );
+
+    const altType: "image" | "raw" = rType === "raw" ? "image" : "raw";
+    const altDownloadUrl = cloudinary.utils.private_download_url(
+      altType === "image" ? publicId.replace(/\.pdf$/i, "") : publicId,
+      altType === "raw" ? "" : "pdf",
+      {
+        resource_type: altType,
+        type: "upload",
+        expires_at: expiresAt,
+      }
+    );
+
+    res.json({ signedUrl, privateDownloadUrl, altDownloadUrl, expiresAt });
+  });
+
+  /**
    * Deletes an asset owned by the specified group. Cross-group shared copies reference
    * the same asset via Firestore `sharedWithGroups`, so only the owning group deletes it.
    */

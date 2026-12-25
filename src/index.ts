@@ -3,6 +3,7 @@ import express from "express";
 import { loadConfig } from "./config.js";
 import { requireFirebaseAuth } from "./middleware/auth.js";
 import { createAiRouter } from "./routes/ai.js";
+import { createAgentRouter } from "./routes/agent.js";
 import { createNotificationsRouter, isFcmReady } from "./routes/notifications.js";
 import { createVaultRouter } from "./routes/vault.js";
 
@@ -43,6 +44,7 @@ const authGuard = requireFirebaseAuth(config.firebaseProjectId);
 app.use("/v1/vault", authGuard, createVaultRouter(config));
 app.use("/v1/ai", authGuard, createAiRouter(config));
 app.use("/v1/notifications", authGuard, createNotificationsRouter(config));
+app.use("/v1/agent", createAgentRouter(config));
 
 // Export app for Vercel serverless deployment (`api/index.ts`).
 export default app;
