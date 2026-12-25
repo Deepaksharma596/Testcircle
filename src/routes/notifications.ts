@@ -161,6 +161,8 @@ export function createNotificationsRouter(config: AppConfig): Router {
       }
 
       const channelId = channelForType(type);
+      const badge = type === "task" ? "⏳" : type === "quiz" ? "🧠" : type === "doubt" ? "✨" : type === "vault" ? "📚" : "💬";
+      const styledTitle = title.startsWith(badge) ? title : `${badge} ${title}`.slice(0, 140);
       const messaging = getMessaging(adminApp);
       let sent = 0;
       let failed = 0;
@@ -172,14 +174,14 @@ export function createNotificationsRouter(config: AppConfig): Router {
         const result = await messaging.sendEachForMulticast({
           tokens: batch,
           notification: {
-            title,
+            title: styledTitle,
             body,
           },
           data: {
             groupId,
             groupName,
             type,
-            title,
+            title: styledTitle,
             body,
             channelId,
           },
@@ -195,7 +197,7 @@ export function createNotificationsRouter(config: AppConfig): Router {
               Urgency: "high",
             },
             notification: {
-              title,
+              title: styledTitle,
               body,
               tag: `${groupId}_${type}`,
             },
