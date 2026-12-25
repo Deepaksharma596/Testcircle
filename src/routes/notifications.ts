@@ -31,7 +31,7 @@ export function isFcmReady(config: AppConfig): boolean {
   return Boolean(config.firebaseServiceAccount);
 }
 
-type PushEventType = "message" | "task" | "quiz" | "doubt" | "vault";
+type PushEventType = "message" | "task" | "quiz" | "doubt" | "vault" | "call";
 
 interface SendNotificationBody {
   groupId?: string;
@@ -45,6 +45,8 @@ interface SendNotificationBody {
 
 function channelForType(type: PushEventType): string {
   switch (type) {
+    case "call":
+      return "study_calls";
     case "task":
       return "study_tasks";
     case "quiz":
@@ -79,7 +81,7 @@ export function createNotificationsRouter(config: AppConfig): Router {
     const body = String(payload.body ?? "").trim().slice(0, 400);
     const groupName = String(payload.groupName ?? "StudyCircle").trim().slice(0, 80);
     const type: PushEventType =
-      payload.type === "task" || payload.type === "quiz" || payload.type === "doubt" || payload.type === "vault"
+      payload.type === "task" || payload.type === "quiz" || payload.type === "doubt" || payload.type === "vault" || payload.type === "call"
         ? payload.type
         : "message";
     const excludeSender = payload.excludeSender !== false;
@@ -161,7 +163,7 @@ export function createNotificationsRouter(config: AppConfig): Router {
       }
 
       const channelId = channelForType(type);
-      const badge = type === "task" ? "⏳" : type === "quiz" ? "🧠" : type === "doubt" ? "✨" : type === "vault" ? "📚" : "💬";
+      const badge = type === "call" ? "📞" : type === "task" ? "⏳" : type === "quiz" ? "🧠" : type === "doubt" ? "✨" : type === "vault" ? "📚" : "💬";
       const styledTitle = title.startsWith(badge) ? title : `${badge} ${title}`.slice(0, 140);
       const messaging = getMessaging(adminApp);
       let sent = 0;

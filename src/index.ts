@@ -4,6 +4,7 @@ import { loadConfig } from "./config.js";
 import { requireFirebaseAuth } from "./middleware/auth.js";
 import { createAiRouter } from "./routes/ai.js";
 import { createAgentRouter } from "./routes/agent.js";
+import { createCallsRouter } from "./routes/calls.js";
 import { createNotificationsRouter, isFcmReady } from "./routes/notifications.js";
 import { createVaultRouter } from "./routes/vault.js";
 
@@ -35,6 +36,7 @@ app.get("/health", (_req, res) => {
     cloudinaryConfigured: Boolean(config.cloudinary),
     geminiConfigured: Boolean(config.geminiApiKey),
     fcmConfigured: isFcmReady(config),
+    callsConfigured: true,
     geminiModel: config.geminiModel,
   });
 });
@@ -44,6 +46,7 @@ const authGuard = requireFirebaseAuth(config.firebaseProjectId);
 app.use("/v1/vault", authGuard, createVaultRouter(config));
 app.use("/v1/ai", authGuard, createAiRouter(config));
 app.use("/v1/notifications", authGuard, createNotificationsRouter(config));
+app.use("/v1/calls", authGuard, createCallsRouter(config));
 app.use("/v1/agent", createAgentRouter(config));
 
 // Export app for Vercel serverless deployment (`api/index.ts`).
