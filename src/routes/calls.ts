@@ -1,134 +1,9 @@
-import crypto from "node:crypto";
 import { Router } from "express";
 import { cert, getApps, initializeApp, type App as FirebaseAdminApp, type ServiceAccount } from "firebase-admin/app";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import type { AppConfig } from "../config.js";
 import type { AuthenticatedRequest } from "../middleware/auth.js";
-
-function base64UrlEncode(input: Buffer | string): string {
-  return Buffer.from(input)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-function mintLiveKitToken(params: {
-  apiKey: string;
-  apiSecret: string;
-  identity: string;
-  name: string;
-  room: string;
-  ttlSeconds?: number;
-}): string {
-  const now = Math.floor(Date.now() / 1000);
-  const exp = now + (params.ttlSeconds ?? 7200);
-  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
-  const payload = base64UrlEncode(
-    JSON.stringify({
-      iss: params.apiKey,
-      sub: params.identity,
-      nbf: now - 10,
-      iat: now,
-      exp,
-      name: params.name,
-      video: {
-        roomJoin: true,
-        room: params.room,
-        canPublish: true,
-        canSubscribe: true,
-        canPublishData: true,
-      },
-    })
-  );
-  const signingInput = `${header}.${payload}`;
-  const sig = crypto
-    .createHmac("sha256", params.apiSecret)
-    .update(signingInput)
-    .digest();
-  return `${signingInput}.${base64UrlEncode(sig)}`;
-}
-
-async function fetchLiveKitTokenFromEndpoint(params: {
-  endpoint: string;
-  room: string;
-  identity: string;
-  name: string;
-}): Promise<{ token: string; wsUrl?: string } | { error: string }> {
-  const parseResponse = async (
-    res: Response
-  ): Promise<{ token: string; wsUrl?: string } | { error: string }> => {
-    const raw = await res.text().catch(() => "");
-    if (!res.ok) {
-      return { error: `HTTP ${res.status}${raw ? `: ${raw.slice(0, 140)}` : ""}` };
-    }
-    const data = (() => {
-      try {
-        return JSON.parse(raw) as {
-          participantToken?: string;
-          participant_token?: string;
-          token?: string;
-          accessToken?: string;
-          serverUrl?: string;
-          server_url?: string;
-          wsUrl?: string;
-          url?: string;
-        };
-      } catch {
-        return {};
-      }
-    })();
-    const token = (
-      data.participantToken ??
-      data.participant_token ??
-      data.token ??
-      data.accessToken ??
-      ""
-    ).trim();
-    if (!token) return { error: "Token endpoint response missing token field." };
-    const wsUrl =
-      (data.serverUrl ?? data.server_url ?? data.wsUrl ?? data.url ?? "").trim() || undefined;
-    return { token, wsUrl };
-  };
-
-  // Standard LiveKit token endpoint POST (supports both camelCase & snake_case servers).
-  const postRes = await fetch(params.endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      room_name: params.room,
-      roomName: params.room,
-      participant_identity: params.identity,
-      participantIdentity: params.identity,
-      participant_name: params.name,
-      participantName: params.name,
-    }),
-  }).catch((err: Error) => err);
-
-  let postErr = "";
-  if (postRes instanceof Response) {
-    const parsed = await parseResponse(postRes);
-    if ("token" in parsed) return parsed;
-    postErr = parsed.error;
-  } else {
-    postErr = postRes.message;
-  }
-
-  // Fallback GET format used by several LiveKit Cloud token servers.
-  const sep = params.endpoint.includes("?") ? "&" : "?";
-  const getUrl =
-    `${params.endpoint}${sep}roomName=${encodeURIComponent(params.room)}` +
-    `&participantName=${encodeURIComponent(params.name)}` +
-    `&identity=${encodeURIComponent(params.identity)}`;
-  const getRes = await fetch(getUrl, { method: "GET" }).catch((err: Error) => err);
-  if (getRes instanceof Response) {
-    const parsed = await parseResponse(getRes);
-    if ("token" in parsed) return parsed;
-    return { error: `POST (${postErr}) / GET (${parsed.error})` };
-  }
-  return { error: `POST (${postErr}) / GET (${getRes.message})` };
-}
 
 function ensureAdminApp(config: AppConfig): FirebaseAdminApp | null {
   const existing = getApps();
@@ -149,95 +24,8 @@ function sanitizeRoomSlug(input: string): string {
   return input.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "studyroom";
 }
 
-function requireLiveKitMessage(): string {
-  return "LiveKit is not configured. Set LIVEKIT_URL + LIVEKIT_API_KEY + LIVEKIT_API_SECRET (or LIVEKIT_TOKEN_ENDPOINT) in backend env.";
-}
-
 export function createCallsRouter(config: AppConfig): Router {
   const router = Router();
-
-  // Mints a scoped LiveKit Cloud access token for an authenticated circle member.
-  // No third-party fallback provider is used.
-  router.post("/token", async (req: AuthenticatedRequest, res) => {
-    if (!config.livekit) {
-      res.status(503).json({ error: requireLiveKitMessage() });
-      return;
-    }
-
-    const { groupId, roomId, displayName } = (req.body ?? {}) as {
-      groupId?: string;
-      roomId?: string;
-      displayName?: string;
-    };
-    const cleanGroupId = String(groupId ?? "").trim();
-    if (!cleanGroupId) {
-      res.status(400).json({ error: "groupId is required." });
-      return;
-    }
-
-    const identity = req.uid || `member_${crypto.randomBytes(4).toString("hex")}`;
-    const name = String(displayName ?? "Student").trim().slice(0, 60) || "Student";
-    const roomName = sanitizeRoomSlug(roomId || `StudyCircle_${cleanGroupId}`);
-
-    const adminApp = ensureAdminApp(config);
-    if (adminApp && req.uid) {
-      try {
-        const db = getFirestore(adminApp);
-        const snap = await db.collection("studyGroups").doc(cleanGroupId).get();
-        if (snap.exists) {
-          const memberIds: string[] = Array.isArray(snap.data()?.memberIds) ? snap.data()?.memberIds : [];
-          if (!memberIds.includes(req.uid)) {
-            res.status(403).json({ error: "Caller is not a member of this circle." });
-            return;
-          }
-        }
-      } catch {
-        // Proceed if Firestore membership check hits a transient error
-      }
-    }
-
-    try {
-      let token = "";
-      let wsUrl = config.livekit.url;
-
-      if (config.livekit.apiKey && config.livekit.apiSecret) {
-        token = mintLiveKitToken({
-          apiKey: config.livekit.apiKey,
-          apiSecret: config.livekit.apiSecret,
-          identity,
-          name,
-          room: roomName,
-        });
-      } else if (config.livekit.tokenEndpoint) {
-        const fetched = await fetchLiveKitTokenFromEndpoint({
-          endpoint: config.livekit.tokenEndpoint,
-          room: roomName,
-          identity,
-          name,
-        });
-        if ("error" in fetched) {
-          res.status(502).json({ error: `Token endpoint failed: ${fetched.error}` });
-          return;
-        }
-        token = fetched.token;
-        if (fetched.wsUrl) wsUrl = fetched.wsUrl;
-      } else {
-        res.status(503).json({ error: requireLiveKitMessage() });
-        return;
-      }
-
-      res.json({
-        ok: true,
-        wsUrl,
-        roomName,
-        identity,
-        displayName: name,
-        token,
-      });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message || "Failed to generate LiveKit token." });
-    }
-  });
 
   // Returns active call room metadata for a circle.
   router.get("/:groupId/active", async (req: AuthenticatedRequest, res) => {
@@ -270,8 +58,8 @@ export function createCallsRouter(config: AppConfig): Router {
     }
   });
 
-  // Starts (or joins existing) video call room: LiveKit primary, automatic chromeless ffmuc fallback.
-  // Sends a high-priority data-only FCM message so Android shows an OS CallStyle incoming call screen.
+  // Starts (or joins existing) chromeless meet.ffmuc.net video call room and dispatches
+  // high-priority data-only FCM call alerts for native OS CallStyle ringing.
   router.post("/start", async (req: AuthenticatedRequest, res) => {
     const { groupId, displayName } = (req.body ?? {}) as { groupId?: string; displayName?: string };
     const cleanGroupId = String(groupId ?? "").trim();
@@ -281,9 +69,7 @@ export function createCallsRouter(config: AppConfig): Router {
     }
 
     const roomSlug = `StudyCircle_${sanitizeRoomSlug(cleanGroupId)}`;
-    const wsUrl = config.livekit?.url ?? "";
-    const fallbackRoomUrl = `https://meet.ffmuc.net/${roomSlug}`;
-    const provider = config.livekit ? "livekit" : "ffmuc";
+    const roomUrl = `https://meet.ffmuc.net/${roomSlug}`;
     const hostUid = req.uid ?? "";
     const hostName = String(displayName ?? "A member").trim().slice(0, 60);
     const now = Date.now();
@@ -292,13 +78,12 @@ export function createCallsRouter(config: AppConfig): Router {
     if (!adminApp) {
       res.json({
         ok: true,
-        provider,
+        provider: "ffmuc_chromeless",
         room: {
           groupId: cleanGroupId,
           roomId: roomSlug,
-          wsUrl,
-          roomUrl: fallbackRoomUrl,
-          provider,
+          roomUrl,
+          provider: "ffmuc_chromeless",
           hostUid,
           hostName,
           status: "LIVE",
@@ -339,16 +124,14 @@ export function createCallsRouter(config: AppConfig): Router {
       const room = existingFresh
         ? {
             ...existing,
-            wsUrl: existing.wsUrl || wsUrl,
-            roomUrl: existing.roomUrl || fallbackRoomUrl,
-            provider: existing.provider || provider,
+            roomUrl: existing.roomUrl || roomUrl,
+            provider: "ffmuc_chromeless",
           }
         : {
             groupId: cleanGroupId,
             roomId: roomSlug,
-            wsUrl,
-            roomUrl: fallbackRoomUrl,
-            provider,
+            roomUrl,
+            provider: "ffmuc_chromeless",
             hostUid,
             hostName,
             status: "LIVE",
@@ -363,8 +146,6 @@ export function createCallsRouter(config: AppConfig): Router {
         ]);
       }
 
-      // Send high-priority data-only incoming call push so Android wakes StudyCircleMessagingService
-      // and renders native OS CallStyle (ringtone, Answer/Decline, full-screen intent) even when killed.
       let sent = 0;
       let failed = 0;
       if (isNew) {
@@ -403,7 +184,7 @@ export function createCallsRouter(config: AppConfig): Router {
                 groupName,
                 type: "call",
                 roomId: room.roomId,
-                wsUrl,
+                roomUrl: room.roomUrl,
                 callerName: hostName,
                 title,
                 body,

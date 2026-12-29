@@ -37,13 +37,7 @@ app.get("/health", (_req, res) => {
     geminiConfigured: Boolean(config.geminiApiKey),
     fcmConfigured: isFcmReady(config),
     callsConfigured: true,
-    livekitConfigured: Boolean(config.livekit),
-    livekitMode: config.livekit?.apiSecret && config.livekit?.apiKey
-      ? "key_secret"
-      : config.livekit?.tokenEndpoint
-        ? "token_endpoint"
-        : "none",
-    fallbackCallProvider: "ffmuc",
+    callProvider: "ffmuc_chromeless",
     geminiModel: config.geminiModel,
   });
 });
