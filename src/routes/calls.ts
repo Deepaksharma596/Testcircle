@@ -270,14 +270,9 @@ export function createCallsRouter(config: AppConfig): Router {
     }
   });
 
-  // Starts (or joins existing) LiveKit video call room and notifies other members
-  // using a high-priority data-only FCM message so Android shows an OS CallStyle incoming call screen.
+  // Starts (or joins existing) video call room: LiveKit primary, automatic chromeless ffmuc fallback.
+  // Sends a high-priority data-only FCM message so Android shows an OS CallStyle incoming call screen.
   router.post("/start", async (req: AuthenticatedRequest, res) => {
-    if (!config.livekit) {
-      res.status(503).json({ error: requireLiveKitMessage() });
-      return;
-    }
-
     const { groupId, displayName } = (req.body ?? {}) as { groupId?: string; displayName?: string };
     const cleanGroupId = String(groupId ?? "").trim();
     if (!cleanGroupId) {
@@ -286,7 +281,9 @@ export function createCallsRouter(config: AppConfig): Router {
     }
 
     const roomSlug = `StudyCircle_${sanitizeRoomSlug(cleanGroupId)}`;
-    const wsUrl = config.livekit.url;
+    const wsUrl = config.livekit?.url ?? "";
+    const fallbackRoomUrl = `https://meet.ffmuc.net/${roomSlug}`;
+    const provider = config.livekit ? "livekit" : "ffmuc";
     const hostUid = req.uid ?? "";
     const hostName = String(displayName ?? "A member").trim().slice(0, 60);
     const now = Date.now();
@@ -295,10 +292,13 @@ export function createCallsRouter(config: AppConfig): Router {
     if (!adminApp) {
       res.json({
         ok: true,
+        provider,
         room: {
           groupId: cleanGroupId,
           roomId: roomSlug,
           wsUrl,
+          roomUrl: fallbackRoomUrl,
+          provider,
           hostUid,
           hostName,
           status: "LIVE",
@@ -337,11 +337,18 @@ export function createCallsRouter(config: AppConfig): Router {
           (!existing.startedAt || now - Number(existing.startedAt) < STALE_CALL_MS)
       );
       const room = existingFresh
-        ? { ...existing, wsUrl: existing.wsUrl || wsUrl }
+        ? {
+            ...existing,
+            wsUrl: existing.wsUrl || wsUrl,
+            roomUrl: existing.roomUrl || fallbackRoomUrl,
+            provider: existing.provider || provider,
+          }
         : {
             groupId: cleanGroupId,
             roomId: roomSlug,
             wsUrl,
+            roomUrl: fallbackRoomUrl,
+            provider,
             hostUid,
             hostName,
             status: "LIVE",
