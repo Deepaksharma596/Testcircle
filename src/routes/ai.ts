@@ -67,24 +67,38 @@ async function callGemini(
     new Set([
       config.geminiModel,
       "gemini-3.8-flash",
-      "gemini-4-hydrogen",
+      "gemini-2.5-flash",
+      "gemini-2.0-flash",
       "gemini-3.5-flash-lite",
     ].filter(Boolean))
   );
 
   let lastError: Error | null = null;
+  let activePayload: Record<string, unknown> = payload;
 
   for (const model of models) {
     const url = `${GEMINI_BASE_URL}/v1beta/models/${model}:generateContent`;
+    let strippedThinking = false;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify(payload),
-      });
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify(activePayload),
+          signal: AbortSignal.timeout(18_000),
+        });
+      } catch (err) {
+        lastError = new Error(`Gemini (${model}) timeout/network error: ${(err as Error).message}`);
+        if (attempt === 0) {
+          await sleep(200);
+          continue;
+        }
+        break;
+      }
 
       if (response.ok) {
         const data = (await response.json()) as {
@@ -105,7 +119,22 @@ async function callGemini(
       const rawErr = await response.text();
       lastError = new Error(`Gemini (${model}) HTTP ${response.status}: ${rawErr.slice(0, 240)}`);
 
-      if (response.status === 404) {
+      if (
+        response.status === 400 &&
+        !strippedThinking &&
+        (rawErr.toLowerCase().includes("thinking") || rawErr.toLowerCase().includes("thinkingconfig"))
+      ) {
+        strippedThinking = true;
+        const genCfg = (activePayload.generationConfig ?? {}) as Record<string, unknown>;
+        if ("thinkingConfig" in genCfg) {
+          const { thinkingConfig: _removed, ...restCfg } = genCfg;
+          activePayload = { ...activePayload, generationConfig: restCfg };
+          attempt -= 1; // retry immediately without thinkingConfig
+          continue;
+        }
+      }
+
+      if (response.status === 404 || response.status === 400) {
         break; // try next model
       }
       if (response.status === 401 || response.status === 403) {
@@ -113,7 +142,7 @@ async function callGemini(
       }
       if (response.status === 429 || response.status >= 500) {
         if (attempt === 0) {
-          await sleep(800);
+          await sleep(250);
           continue;
         }
         break;
@@ -205,7 +234,7 @@ export function createAiRouter(config: AppConfig): Router {
         systemInstruction: {
           parts: [
             {
-              text: "You are an expert academic quiz author. Generate accurate multiple-choice questions with 4 distinct options and concise explanations.",
+              text: "Fast academic quiz author. Return concise, unambiguous MCQs with 4 distinct options and a crisp 1-sentence explanation. Zero filler.",
             },
           ],
         },
@@ -215,10 +244,10 @@ export function createAiRouter(config: AppConfig): Router {
             parts: [
               {
                 text: [
-                  `Create a ${count}-question multiple-choice quiz.`,
+                  `Create ${count} MCQs. Keep explanations to 1 crisp sentence.`,
                   `Topic: ${topic.trim()}`,
                   `Difficulty: ${difficulty || "Medium"}`,
-                  sourceNotes?.trim() ? `Study notes:\n${sourceNotes.trim().slice(0, 12_000)}` : "",
+                  sourceNotes?.trim() ? `Source notes:\n${sourceNotes.trim().slice(0, 8_000)}` : "",
                 ]
                   .filter(Boolean)
                   .join("\n"),
@@ -229,7 +258,9 @@ export function createAiRouter(config: AppConfig): Router {
         generationConfig: {
           responseMimeType: "application/json",
           responseSchema: QUIZ_SCHEMA,
-          temperature: 0.4,
+          temperature: 0.35,
+          maxOutputTokens: 4096,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       });
       res.json({ resultJson: result.text, modelUsed: result.modelUsed });

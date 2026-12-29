@@ -36,7 +36,13 @@ app.get("/health", (_req, res) => {
     cloudinaryConfigured: Boolean(config.cloudinary),
     geminiConfigured: Boolean(config.geminiApiKey),
     fcmConfigured: isFcmReady(config),
-    callsConfigured: true,
+    callsConfigured: Boolean(config.livekit),
+    livekitConfigured: Boolean(config.livekit),
+    livekitMode: config.livekit?.apiSecret && config.livekit?.apiKey
+      ? "key_secret"
+      : config.livekit?.tokenEndpoint
+        ? "token_endpoint"
+        : "none",
     geminiModel: config.geminiModel,
   });
 });

@@ -14,6 +14,13 @@ export interface ServiceAccountLike {
   [key: string]: unknown;
 }
 
+export interface LiveKitConfig {
+  url: string;
+  apiKey?: string;
+  apiSecret?: string;
+  tokenEndpoint?: string;
+}
+
 export interface AppConfig {
   port: number;
   nodeEnv: string;
@@ -22,6 +29,7 @@ export interface AppConfig {
   firebaseProjectId: string;
   firebaseServiceAccount: ServiceAccountLike | null;
   cloudinary: CloudinaryConfig | null;
+  livekit: LiveKitConfig | null;
   geminiApiKey: string | null;
   geminiModel: string;
 }
@@ -96,6 +104,20 @@ export function loadConfig(): AppConfig {
       ""
   );
 
+  const livekitUrl = (process.env.LIVEKIT_URL ?? "").trim();
+  const livekitApiKey = (process.env.LIVEKIT_API_KEY ?? "").trim();
+  const livekitApiSecret = (process.env.LIVEKIT_API_SECRET ?? "").trim();
+  const livekitTokenEndpoint = (process.env.LIVEKIT_TOKEN_ENDPOINT ?? "").trim();
+  const livekit: LiveKitConfig | null =
+    livekitUrl && ((livekitApiKey && livekitApiSecret) || livekitTokenEndpoint)
+      ? {
+          url: livekitUrl,
+          ...(livekitApiKey ? { apiKey: livekitApiKey } : {}),
+          ...(livekitApiSecret ? { apiSecret: livekitApiSecret } : {}),
+          ...(livekitTokenEndpoint ? { tokenEndpoint: livekitTokenEndpoint } : {}),
+        }
+      : null;
+
   const geminiApiKey = (process.env.GEMINI_API_KEY ?? "").trim() || null;
   const geminiModel = (process.env.GEMINI_MODEL ?? "gemini-3.8-flash").trim();
 
@@ -107,6 +129,7 @@ export function loadConfig(): AppConfig {
     firebaseProjectId,
     firebaseServiceAccount,
     cloudinary,
+    livekit,
     geminiApiKey,
     geminiModel,
   };
