@@ -56,7 +56,7 @@ function channelForType(type: PushEventType): string {
     case "direct":
       return "study_direct";
     case "call":
-      return "study_calls";
+      return "study_calls_v2";
     case "task":
       return "study_tasks";
     case "quiz":

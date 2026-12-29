@@ -55,19 +55,30 @@ async function fetchLiveKitTokenFromEndpoint(params: {
   room: string;
   identity: string;
   name: string;
-}): Promise<{ token: string; wsUrl?: string } | null> {
-  const parseResponse = async (res: Response): Promise<{ token: string; wsUrl?: string } | null> => {
-    if (!res.ok) return null;
-    const data = (await res.json().catch(() => ({}))) as {
-      participantToken?: string;
-      participant_token?: string;
-      token?: string;
-      accessToken?: string;
-      serverUrl?: string;
-      server_url?: string;
-      wsUrl?: string;
-      url?: string;
-    };
+}): Promise<{ token: string; wsUrl?: string } | { error: string }> {
+  const parseResponse = async (
+    res: Response
+  ): Promise<{ token: string; wsUrl?: string } | { error: string }> => {
+    const raw = await res.text().catch(() => "");
+    if (!res.ok) {
+      return { error: `HTTP ${res.status}${raw ? `: ${raw.slice(0, 140)}` : ""}` };
+    }
+    const data = (() => {
+      try {
+        return JSON.parse(raw) as {
+          participantToken?: string;
+          participant_token?: string;
+          token?: string;
+          accessToken?: string;
+          serverUrl?: string;
+          server_url?: string;
+          wsUrl?: string;
+          url?: string;
+        };
+      } catch {
+        return {};
+      }
+    })();
     const token = (
       data.participantToken ??
       data.participant_token ??
@@ -75,7 +86,7 @@ async function fetchLiveKitTokenFromEndpoint(params: {
       data.accessToken ??
       ""
     ).trim();
-    if (!token) return null;
+    if (!token) return { error: "Token endpoint response missing token field." };
     const wsUrl =
       (data.serverUrl ?? data.server_url ?? data.wsUrl ?? data.url ?? "").trim() || undefined;
     return { token, wsUrl };
@@ -93,11 +104,15 @@ async function fetchLiveKitTokenFromEndpoint(params: {
       participant_name: params.name,
       participantName: params.name,
     }),
-  }).catch(() => null);
+  }).catch((err: Error) => err);
 
-  if (postRes) {
+  let postErr = "";
+  if (postRes instanceof Response) {
     const parsed = await parseResponse(postRes);
-    if (parsed) return parsed;
+    if ("token" in parsed) return parsed;
+    postErr = parsed.error;
+  } else {
+    postErr = postRes.message;
   }
 
   // Fallback GET format used by several LiveKit Cloud token servers.
@@ -106,8 +121,13 @@ async function fetchLiveKitTokenFromEndpoint(params: {
     `${params.endpoint}${sep}roomName=${encodeURIComponent(params.room)}` +
     `&participantName=${encodeURIComponent(params.name)}` +
     `&identity=${encodeURIComponent(params.identity)}`;
-  const getRes = await fetch(getUrl, { method: "GET" }).catch(() => null);
-  return getRes ? parseResponse(getRes) : null;
+  const getRes = await fetch(getUrl, { method: "GET" }).catch((err: Error) => err);
+  if (getRes instanceof Response) {
+    const parsed = await parseResponse(getRes);
+    if ("token" in parsed) return parsed;
+    return { error: `POST (${postErr}) / GET (${parsed.error})` };
+  }
+  return { error: `POST (${postErr}) / GET (${getRes.message})` };
 }
 
 function ensureAdminApp(config: AppConfig): FirebaseAdminApp | null {
@@ -195,8 +215,8 @@ export function createCallsRouter(config: AppConfig): Router {
           identity,
           name,
         });
-        if (!fetched) {
-          res.status(502).json({ error: "Failed to fetch LiveKit token from configured endpoint." });
+        if ("error" in fetched) {
+          res.status(502).json({ error: `Token endpoint failed: ${fetched.error}` });
           return;
         }
         token = fetched.token;
@@ -308,8 +328,15 @@ export function createCallsRouter(config: AppConfig): Router {
         return;
       }
 
+      const STALE_CALL_MS = 4 * 60 * 60 * 1000;
       const existing = gData.activeCall;
-      const room = existing && existing.status === "LIVE" && existing.roomId
+      const existingFresh = Boolean(
+        existing &&
+          existing.status === "LIVE" &&
+          existing.roomId &&
+          (!existing.startedAt || now - Number(existing.startedAt) < STALE_CALL_MS)
+      );
+      const room = existingFresh
         ? { ...existing, wsUrl: existing.wsUrl || wsUrl }
         : {
             groupId: cleanGroupId,
@@ -321,7 +348,7 @@ export function createCallsRouter(config: AppConfig): Router {
             startedAt: now,
           };
 
-      const isNew = !existing || existing.status !== "LIVE";
+      const isNew = !existingFresh;
       if (isNew) {
         await Promise.all([
           groupRef.update({ activeCall: room }),
@@ -373,7 +400,7 @@ export function createCallsRouter(config: AppConfig): Router {
                 callerName: hostName,
                 title,
                 body,
-                channelId: "study_calls",
+                channelId: "study_calls_v2",
               },
               android: {
                 priority: "high",
